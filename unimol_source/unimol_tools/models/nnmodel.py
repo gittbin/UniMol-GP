@@ -257,6 +257,22 @@ class NNModel(object):
     #     self.dump(self.cv['metric'], self.save_path, 'metric.result')
     #     logger.info("Uni-Mol metrics score: \n{}".format(self.cv['metric']))
     #     logger.info("Uni-Mol & Metric result saved!")
+    def _pad_features(self, X, conf_per_mol, n_molecules):
+        """Regroup flat features, pad short molecules by random dup within mol."""
+        import random as _rnd
+        rng = _rnd.Random(42)
+        groups = []
+        idx = 0
+        for _ in range(n_molecules):
+            end   = min(idx + conf_per_mol, len(X))
+            group = list(X[idx:end])
+            if not group and groups:
+                group = list(groups[-1])
+            while len(group) < conf_per_mol:
+                group.append(rng.choice(group))
+            groups.append(group)
+            idx = end
+        return np.array([f for g in groups for f in g], dtype=object)
 
     def run(self):
         """
@@ -268,10 +284,12 @@ class NNModel(object):
         y = np.asarray(self.data['target'])
         conf_per_mol = self._get_conf_per_mol()
  
+        n_molecules = len(y)
+        if conf_per_mol > 1 and len(X) < n_molecules * conf_per_mol:
+            X = self._pad_features(X, conf_per_mol, n_molecules)
+
         if conf_per_mol > 1:
-            logger.info(f"Detected {conf_per_mol} conformers per molecule "
-                        f"(features={len(X)}, molecules={len(y)})")
- 
+            logger.info(f"Detected {conf_per_mol} conformers per molecule ...")
         # Use first (and only) split
         tr_idx, te_idx = self.data['split_nfolds'][0]
  
@@ -387,19 +405,26 @@ class NNModel(object):
         joblib.dump(data, path)
     
     def _get_conf_per_mol(self):
-        """Detect conformer-per-molecule ratio."""
+        """
+        Detect conformers-per-molecule using round() to tolerate generation failures.
+        E.g. 11789 features / 1179 molecules → round(9.999) = 10.
+        """
         n_features = len(self.features)
-        n_molecules = len(self.data['target'])
-        if n_features == n_molecules:
+        n_targets  = len(self.data['target'])
+        if n_features == n_targets:
             return 1
-        elif n_features > n_molecules and n_features % n_molecules == 0:
-            return n_features // n_molecules
-        else:
-            logger.warning(
-                f"Features ({n_features}) and targets ({n_molecules}) "
-                f"size mismatch, assuming 1 conformer per molecule."
+        k = round(n_features / n_targets)
+        if k >= 2:
+            logger.info(
+                f"Detected {k} conformers/mol "
+                f"({n_features} features / {n_targets} molecules)"
             )
-            return 1
+            return k
+        logger.warning(
+            f"Features ({n_features}) and targets ({n_targets}) size mismatch, "
+            f"assuming 1 conformer per molecule."
+        )
+        return 1
  
     def _mol_idx_to_conf_idx(self, mol_indices, conf_per_mol):
         """Map molecule indices to conformer indices in the flat features list."""
@@ -440,19 +465,45 @@ class NNModel(object):
     def evaluate(self, trainer=None, checkpoints_path=None):
         """
         Evaluate model — load model_0.pth only, no k-fold ensemble.
-        Handles conformer-expanded features.
+        Handles conformer-expanded features, including partial generation failures.
+        When a molecule has fewer than K conformers, duplicates randomly within
+        that molecule's conformer group (consistent with MolKConfDataset train logic).
         """
+        import random as _random
+ 
         logger.info("start predict NNModel:{}".format(self.model_name))
-        target = np.asarray(self.data['target'])
-        n_molecules = len(target)
+ 
+        target       = np.asarray(self.data['target'])
+        n_molecules  = len(target)
         conf_per_mol = self._get_conf_per_mol()
  
         if conf_per_mol > 1:
-            # Expand labels to match conformer count
+            # Regroup flat feature list into per-molecule buckets.
+            # ConformerGen appends conformers molecule-by-molecule in order,
+            # so groups are contiguous in self.features.
+            # Re-slice into K-sized groups; last group may be short.
+            rng    = _random.Random(42)
+            groups = []
+            idx    = 0
+            for mol_i in range(n_molecules):
+                end   = min(idx + conf_per_mol, len(self.features))
+                group = list(self.features[idx:end])
+                if len(group) == 0:
+                    # Fallback: borrow last valid group
+                    group = list(groups[-1]) if groups else []
+                # Random-duplicate within molecule to reach conf_per_mol
+                while len(group) < conf_per_mol:
+                    group.append(rng.choice(group))
+                groups.append(group)
+                idx = end
+ 
+            # Flatten: now exactly n_molecules * conf_per_mol items
+            features_padded = [f for g in groups for f in g]
             expanded_target = np.repeat(target, conf_per_mol, axis=0)
-            testdataset = NNDataset(self.features, expanded_target)
+            testdataset     = NNDataset(features_padded, expanded_target)
         else:
-            testdataset = NNDataset(self.features, target)
+            # Guard: truncate features to labels length to avoid IndexError
+            testdataset = NNDataset(self.features[:n_molecules], target)
  
         y_pred, _, __ = trainer.predict(
             self.model,
@@ -466,8 +517,8 @@ class NNModel(object):
             load_model=True,
         )
  
-        # Average conformer predictions back to per-molecule
         if conf_per_mol > 1:
+            # Average K per-conformer predictions back to per-molecule
             y_pred = y_pred.reshape(n_molecules, conf_per_mol, -1).mean(axis=1)
  
         self.cv['test_pred'] = y_pred

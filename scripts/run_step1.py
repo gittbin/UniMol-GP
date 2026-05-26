@@ -21,7 +21,8 @@ from src.data import DATASET_NAMES, get_dataset_info
 from src.data.datasets import PROCESSED_DIR, OUTPUT_DIR
 from src.models import Step1Trainer
 from src.utils import Timer, print_banner
-
+import unimol_tools
+print(unimol_tools.__file__)
 # ── ALL defaults ─────────────────────────────────────────────────────────
 
 DEFAULTS = {
@@ -72,7 +73,7 @@ def resolve_params(args, cfg):
 
 def load_split(dataset_name, split_seed):
     seed_dir = os.path.join(PROCESSED_DIR, dataset_name, f"seed_{split_seed}")
-    paths = {s: os.path.join(seed_dir, f"{dataset_name}_{s}.csv")
+    paths = {s: os.path.join(seed_dir, f"{s}.csv")
              for s in ('train', 'valid', 'test')}
     missing = [p for p in paths.values() if not os.path.exists(p)]
     if missing:

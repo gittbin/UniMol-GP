@@ -3,103 +3,87 @@
 # ========================================================================
 # Priority: CLI args > config.yaml > script DEFAULTS
 #
-# Top-level keys:
-#   Shared across all steps (split_seed, gpu_id, random_seed, n_confomer for step 1)
-#
 # Step-specific blocks:
-#   step1:   (currently inherits shared keys; no step1: block needed)
-#   eggroll: block for step 2
-#   step3:   block for step 3 (now 2-phase: Phase 1 UniMol training + Phase 2 GP)
+#   step1:  baseline (inherits shared keys; no step1: block needed)
+#   step2:  UniMol K-conf training + GP evolution  (was: step3)
+#   step3:  Encoder fine-tune with frozen GP       (was: step3.phase3)
 # ========================================================================
 
 
-# ── Shared (all steps read from here) ───────────────────────────────────
+# ── Shared (all steps) ──────────────────────────────────────────────────
 
-split_seed:    4
+split_seed:    0
 random_seed:   42
 gpu_id:        0
 
 
 # ── Step 1 baseline (Gradient Descent, single conformer) ────────────────
 
-n_confomer:    1               # step 1 uses single conformer
+n_confomer:    10               # step 1 uses single conformer
 epochs:        100
 batch_size:    32
 learning_rate: 0.0001
 patience:      10
 
 
-# ── Step 2 (EGGROLL Evolution Strategies) ───────────────────────────────
+# ── Step 2 (UniMol K-conf training + GP evolution) ──────────────────────
+# Phase A: Train UniMol with K conformers → save model + embeddings cache
+# Phase B: GP evolution on cached embeddings → best tree
 
-eggroll:
-  population_size: 64
-  rank:            1
-  sigma:           0.01
-  learning_rate:   0.01
-  num_generations: 200
-  patience:        20
-  eval_chunk_size: 64
-  lr_decay:        1.0
-  sigma_decay:     1.0
-
-
-# ── Step 3 (Phase 1 UniMol Multi-Conf + Phase 2 GP) ─────────────────────
-
-step3:
+step2:
   # Data / conformers
-  n_confomer:           10           # K (target conformers per molecule)
-  conf_seed:            42           # RDKit seed for determinism
+  n_confomer:           10           # K conformers per molecule
+  conf_seed:            42
   embeddings_cache_dir: "data/embeddings_cache"
 
-  # ── Phase 1: UniMol multi-conformer training ──────────────────────
-  # Trains UniMol with K confs per molecule + random duplication when
-  # generated confs < K. Pool AFTER classification head (TTA-style).
+  # Phase A: UniMol multi-conformer training
   # Loss/metric per task type:
   #   regression:               MSE / RMSE
   #   classification (binary):  CrossEntropy / AUC
-  #   multilabel_classification: BCEWithLogits / mean AUC
-  phase1:
-    epochs:           50              # max epochs
-    batch_size:       4              # molecules per batch (effective: B × K conformers)
+  #   multilabel:               BCEWithLogits / mean AUC
+  phase_a:
+    epochs:           50
+    batch_size:       4
     learning_rate:    1.0e-4
-    patience:         10              # early stopping
-    warmup_ratio:     0.03            # linear warmup fraction of total steps
-    max_norm:         5.0             # gradient clipping
-    use_amp:          true            # mixed precision training
+    patience:         10
+    warmup_ratio:     0.03
+    max_norm:         5.0
+    use_amp:          true
     weight_decay:     0.0
     target_normalize: "auto"          # 'auto' | 'none' (regression only)
 
-  # ── Phase 2: GP architecture ──────────────────────────────────────
-  num_trees_per_conformer: 16          # trees per conformer (Forest output_len)
+  # Phase B: GP architecture
+  num_trees_per_conformer: 16
   gp_input_dim:         128            # PCA-reduced dim (512 → gp_input_dim)
-                                       # ⚠ larger may hit evogp CUDA stack limit
-  pop_size:             500            # super-individuals per Forest
-  max_tree_len:         640            # ≥ q × (2^(max_layer_cnt+1) - 1) × safety
-  max_layer_cnt:        3              # max depth per subtree (init trees)
-  mutation_max_layer_cnt: 4            # depth for mutation subtree replacement
+  pop_size:             500
+  max_tree_len:         640
+  max_layer_cnt:        3
+  mutation_max_layer_cnt: 4
   using_funcs:          ["+", "-", "*", "/", "max", "min", "sin", "cos", "exp", "log"]
   const_samples:        [-1.0, -0.5, 0.0, 0.5, 1.0]
   mutation_rate:        0.2
   survival_rate:        0.3
   elite_rate:           0.01
-  parsimony_alpha:      0.0            # tree-size penalty (0 = disabled)
+  parsimony_alpha:      0.0
 
   # Ridge readout
-  lambda_inner:         1.0            # per-conformer inner ridge L2
-  lambda_outer:         0.1            # outer ridge L2 (across K conformers)
+  lambda_inner:         1.0
+  lambda_outer:         0.1
 
-  # ── Phase 2 training loop ─────────────────────────────────────────
+  # Phase B GP loop
   num_generations:      200
-  patience:             50             # generations without valid improvement
+  patience:             50
 
-  phase3:
-    enabled:           true              # set false to skip Phase 3
-    epochs:            50                # short fine-tune
-    batch_size:        4                 # same as Phase 1
-    learning_rate:     1.0e-5            # 10x lower than Phase 1
-    patience:          5                 # short patience
-    max_norm:          5.0               # gradient clipping
-    use_amp:           false              # stability over speed
-    lambda_anchor:     0.5               # weight of MSE(emb_phase3, emb_phase1)
-    pipeline_mode:     "safe"            # 'safe' | 'vanilla'
-    random_dup_train:  true              # like Phase 1 augmentation
+
+# ── Step 3 (Encoder fine-tune with frozen GP+ridge) ─────────────────────
+
+step3:
+  epochs:            50
+  batch_size:        4
+  learning_rate:     1.0e-4
+  patience:          10
+  max_norm:          5.0
+  use_amp:           false
+  lambda_anchor:     0.5               # MSE(emb_step3, emb_step2) regularization
+  pipeline_mode:     "safe"            # 'safe' | 'vanilla'
+  random_dup_train:  true

@@ -33,7 +33,7 @@ def preprocess(dataset_name, split_seed):
     out_dir = os.path.join(PROCESSED_DIR, dataset_name, f"seed_{split_seed}")
     os.makedirs(out_dir, exist_ok=True)
     for name, df in [('train', train_df), ('valid', valid_df), ('test', test_df)]:
-        df.to_csv(os.path.join(out_dir, f"{dataset_name}_{name}.csv"), index=False)
+        df.to_csv(os.path.join(out_dir, f"{name}.csv"), index=False)
     print(f"  Saved → {out_dir}/")
     return len(train_df), len(valid_df), len(test_df)
 

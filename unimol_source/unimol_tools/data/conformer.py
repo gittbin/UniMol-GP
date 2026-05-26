@@ -257,7 +257,10 @@ def inner_smi2coords(
         ps = AllChem.ETKDGv3()
         ps.randomSeed = seed
         ps.useRandomCoords = bool(use_random)
-        ps.maxAttempts = int(max_attempts)
+        try:
+            ps.maxAttempts = int(max_attempts)
+        except AttributeError:
+            pass  # RDKit 2026+ removed maxAttempts from ETKDGv3
         ps.numThreads = 0 
         # check this code
         if prune_conf:

@@ -36,7 +36,7 @@ DATASET_REGISTRY = {
     },
     'bace': {
         'file': 'refined_BACE.csv',
-        'smiles_column': 'smiles',
+        'smiles_column': 'SMILES',   # CSV header is uppercase
         'target_column': 'class',
         'task_type': 'classification',
         'metric': 'auc',
